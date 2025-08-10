@@ -3,11 +3,11 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"net/http"
+
 	"github.com/abdelrahman146/iam/internal/shared"
-	"github.com/abdelrahman146/iam/internal/transport/rest/route"
 	"github.com/abdelrahman146/iam/internal/transport/rest/server"
 	"github.com/go-chi/chi/v5"
-	"net/http"
 
 	"github.com/spf13/cobra"
 )
@@ -36,12 +36,9 @@ func init() {
 
 func runServe(cmd *cobra.Command, args []string) {
 	logger := shared.NewLogger()
-	r := route.NewRouter(logger)
-	r.Route("/v1", func(r chi.Router) {
-		route.RegisterSessionRoutes(r)
-	})
+	r := chi.NewRouter()
 
-	s := server.NewServer(router)
+	s := server.NewServer(r)
 
 	// Create a done channel to signal when the shutdown is complete
 	done := make(chan bool, 1)
