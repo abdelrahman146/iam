@@ -1,0 +1,1109 @@
+openapi: 3.0.3
+info:
+  title: "Guardian - Authentication & Authorization Service"
+  description: "A complete RESTful API specification for Guardian, a standalone microservice for modern authentication, authorization, and identity management. This document covers all features including multi-factor authentication, Passkeys, OAuth, SAML, RBAC/ABAC policies, and full entity management."
+  version: "1.0.0"
+  contact:
+    name: "Open Source Community"
+    url: "https://github.com/your-org/guardian"
+servers:
+  - url: "https://api.guardian.your-domain.com/v1"
+    description: "Production Environment"
+  - url: "http://localhost:8080/v1"
+    description: "Local Development"
+tags:
+  - name: "Authentication & Sessions"
+    description: "Endpoints for creating and managing user sessions (login, logout, refresh)."
+  - name: "Passwordless & MFA"
+    description: "Endpoints for challenge-response flows like Passkeys, Magic Links, and MFA verification."
+  - name: "External Identity Providers"
+    description: "Endpoints for integrating with third-party providers like Google (OAuth) or Okta (SAML/OIDC)."
+  - name: "Authorization"
+    description: "Endpoints for performing access control checks."
+  - name: "Account Self-Management"
+    description: "Endpoints for authenticated users to manage their own account details, such as passwords and security factors."
+  - name: "Account Recovery"
+    description: "Endpoints for unauthenticated users to recover their accounts (e.g., forgot password)."
+  - name: "Administrative: Roles"
+    description: "Administrative endpoints for managing roles and their permissions."
+  - name: "Administrative: Policies"
+    description: "Administrative endpoints for managing fine-grained authorization policies."
+  - name: "Administrative: Subjects"
+    description: "Administrative endpoints for managing subject (user) assignments and overrides."
+  - name: "Administrative: Auditing"
+    description: "Endpoints for querying security audit logs."
+  - name: "Service Health"
+    description: "Service health and status checks."
+
+# ===================================================================
+# Paths
+# ===================================================================
+
+paths:
+  # -------------------- Health --------------------
+  /healthz:
+    get:
+      tags:
+        - "Service Health"
+      summary: "Service Health Check"
+      description: "Checks the operational status of the service and its dependencies (e.g., database, cache). Returns 200 if healthy, 503 otherwise."
+      responses:
+        "200":
+          description: "Service is healthy."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "healthy"
+                  database:
+                    type: string
+                    example: "connected"
+                  cache:
+                    type: string
+                    example: "connected"
+        "503":
+          description: "Service is unavailable."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  # -------------------- Authentication & Sessions --------------------
+  /sessions:
+    post:
+      tags:
+        - "Authentication & Sessions"
+      summary: "Create a Session (Login)"
+      description: |
+        The primary endpoint for creating a new session (logging in).
+        The `grantType` determines the authentication method.
+        - `password`: Standard email/password login.
+        - `refresh_token`: Use a refresh token to get a new access token.
+        - `api_key`: For machine-to-machine authentication.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+      responses:
+        "200":
+          description: "Authentication successful. Returns tokens or an MFA challenge."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "401":
+          description: "Authentication failed (e.g., invalid credentials, expired token)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    get:
+      tags:
+        - "Authentication & Sessions"
+      summary: "List All Active Sessions"
+      description: "For the currently authenticated user, retrieves a list of all their active sessions (e.g., logged-in devices)."
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: "A list of active sessions."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Session"
+        "401":
+          description: "Unauthorized."
+
+  /sessions/current:
+    delete:
+      tags:
+        - "Authentication & Sessions"
+      summary: "Delete Current Session (Logout)"
+      description: "Invalidates the refresh token associated with the JWT used for authentication, effectively logging out the current session."
+      security:
+        - BearerAuth: []
+      responses:
+        "204":
+          description: "Session successfully deleted."
+        "401":
+          description: "Unauthorized."
+
+  /sessions/{sessionId}:
+    delete:
+      tags:
+        - "Authentication & Sessions"
+      summary: "Delete a Specific Session"
+      description: "Allows a user to remotely log out another one of their sessions (e.g., a lost device)."
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            description: "The ID of the session to delete."
+      responses:
+        "204":
+          description: "Session successfully deleted."
+        "401":
+          description: "Unauthorized."
+        "403":
+          description: "Forbidden to delete a session that does not belong to you."
+
+  # -------------------- Passwordless & MFA --------------------
+  /challenges:
+    post:
+      tags:
+        - "Passwordless & MFA"
+      summary: "Create an Authentication Challenge"
+      description: |
+        Initiates a challenge-response flow.
+        - `passkey_login`: Generates a challenge for a Passkey login.
+        - `magic_link`: Sends a single-use login link to the user's email.
+        - `email_verification`: Sends a code to verify an email address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateChallengeRequest"
+      responses:
+        "200":
+          description: "Challenge initiated or sent successfully. For Passkeys, the challenge is returned in the body."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateChallengeResponse"
+        "400":
+          description: "Invalid request."
+
+  /verifications:
+    post:
+      tags:
+        - "Passwordless & MFA"
+      summary: "Submit a Verification"
+      description: |
+        Completes a challenge-response flow by submitting a token, code, or signed assertion.
+        - `magic_link`: Consumes the token from a magic link to create a new session.
+        - `passkey_login`: Submits the signed assertion from a Passkey login.
+        - `mfa`: Verifies a TOTP or SMS code to complete a login flow.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVerificationRequest"
+      responses:
+        "200":
+          description: "Verification successful. For login flows, returns an AuthResponse."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "204":
+          description: "Verification successful for non-login flows (e.g., email verification)."
+        "401":
+          description: "Verification failed (e.g., invalid token, code, or signature)."
+
+  # -------------------- External Identity Providers --------------------
+  /providers/{provider}/login:
+    get:
+      tags:
+        - "External Identity Providers"
+      summary: "Redirect to External Provider"
+      description: "Initiates a login flow by redirecting the user to a third-party identity provider (e.g., Google, Okta)."
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            example: "google"
+      responses:
+        "302":
+          description: "Redirects the user's browser to the provider's login page."
+
+  /providers/{provider}/callback:
+    post:
+      tags:
+        - "External Identity Providers"
+      summary: "Handle Provider Callback"
+      description: "The callback endpoint where the external provider sends the authorization code (OAuth) or assertion (SAML) after successful authentication."
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            example: "google"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  description: "The authorization code from an OAuth/OIDC provider."
+                state:
+                  type: string
+                  description: "The state parameter for CSRF protection."
+                samlResponse:
+                  type: string
+                  description: "The Base64-encoded SAML assertion from a SAML provider."
+      responses:
+        "200":
+          description: "Callback processed successfully. Returns a new session."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          description: "Invalid callback data."
+
+  # -------------------- Authorization --------------------
+  /authz/check:
+    post:
+      tags:
+        - "Authorization"
+      summary: "Check Permission"
+      description: "Performs an authorization check to determine if the subject of the provided token has permission to perform an action on a resource."
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckPermissionRequest"
+      responses:
+        "200":
+          description: "Permission check result."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckPermissionResponse"
+        "401":
+          description: "Unauthorized (invalid token)."
+
+  # -------------------- Account Self-Management --------------------
+  /account/password:
+    patch:
+      tags:
+        - "Account Self-Management"
+      summary: "Update My Password"
+      description: "Allows an authenticated user to change their own password."
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                currentPassword:
+                  type: string
+                newPassword:
+                  type: string
+              required: ["currentPassword", "newPassword"]
+      responses:
+        "204":
+          description: "Password updated successfully."
+        "400":
+          description: "New password does not meet policy requirements."
+        "403":
+          description: "Current password was incorrect."
+
+  /account/factors:
+    get:
+      tags:
+        - "Account Self-Management"
+      summary: "List My Authentication Factors"
+      description: "Lists all authentication factors (e.g., password, TOTP, passkeys) configured for the user's account."
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: "A list of authentication factors."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AuthFactor"
+    post:
+      tags:
+        - "Account Self-Management"
+      summary: "Add a New Factor"
+      description: "Initiates the process of adding a new authentication factor. For TOTP, this returns a secret/QR code. For Passkey, it returns a registration challenge."
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum: ["totp", "passkey"]
+              required: ["type"]
+      responses:
+        "201":
+          description: "Factor registration initiated. Body contains data to continue."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateFactorResponse"
+
+  /account/factors/{factorId}/verify:
+    post:
+      tags:
+        - "Account Self-Management"
+      summary: "Verify and Activate a Factor"
+      description: "Completes the addition of a factor by submitting a verification code (TOTP) or a signed challenge (Passkey)."
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: factorId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyFactorRequest"
+      responses:
+        "200":
+          description: "Factor successfully verified and activated."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthFactor"
+        "400":
+          description: "Invalid verification data."
+
+  /account/factors/{factorId}:
+    delete:
+      tags:
+        - "Account Self-Management"
+      summary: "Delete an Authentication Factor"
+      description: "Removes an authentication factor from the user's account."
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: factorId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "Factor successfully deleted."
+        "403":
+          description: "Cannot delete the last authentication factor."
+
+  # -------------------- Account Recovery --------------------
+  /password-resets:
+    post:
+      tags:
+        - "Account Recovery"
+      summary: "Request a Password Reset"
+      description: "Initiates the password reset flow for an unauthenticated user by sending a token to their email."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+              required: ["email"]
+      responses:
+        "202":
+          description: "If a user with that email exists, a reset process has been initiated."
+    patch:
+      tags:
+        - "Account Recovery"
+      summary: "Fulfill a Password Reset"
+      description: "Sets a new password using a valid token from the password reset email."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resetToken:
+                  type: string
+                newPassword:
+                  type: string
+              required: ["resetToken", "newPassword"]
+      responses:
+        "204":
+          description: "Password has been successfully reset."
+        "400":
+          description: "Invalid or expired token, or weak password."
+
+  # -------------------- Administrative: Roles --------------------
+  /manage/roles:
+    get:
+      tags: ["Administrative: Roles"]
+      summary: "List All Roles"
+      security: [BearerAuth: []]
+      responses:
+        "200":
+          description: "A list of roles."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Role"
+    post:
+      tags: ["Administrative: Roles"]
+      summary: "Create a New Role"
+      security: [BearerAuth: []]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleInput"
+      responses:
+        "201":
+          description: "Role created."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Role"
+
+  /manage/roles/{roleId}:
+    get:
+      tags: ["Administrative: Roles"]
+      summary: "Get Role by ID"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/RoleId"
+      responses:
+        "200":
+          description: "Role details."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Role"
+        "404":
+          description: "Role not found."
+    put:
+      tags: ["Administrative: Roles"]
+      summary: "Update a Role"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/RoleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoleInput"
+      responses:
+        "200":
+          description: "Role updated."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Role"
+    delete:
+      tags: ["Administrative: Roles"]
+      summary: "Delete a Role"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/RoleId"
+      responses:
+        "204":
+          description: "Role deleted."
+
+  /manage/roles/{roleId}/policies:
+    post:
+      tags: ["Administrative: Roles"]
+      summary: "Attach Policies to a Role"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/RoleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                policyIds:
+                  type: array
+                  items:
+                    type: string
+              required: ["policyIds"]
+      responses:
+        "204":
+          description: "Policies attached successfully."
+
+  /manage/roles/{roleId}/policies/{policyId}:
+    delete:
+      tags: ["Administrative: Roles"]
+      summary: "Detach a Policy from a Role"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/RoleId"
+        - $ref: "#/components/parameters/PolicyId"
+      responses:
+        "204":
+          description: "Policy detached successfully."
+
+  # -------------------- Administrative: Policies --------------------
+  /manage/policies:
+    get:
+      tags: ["Administrative: Policies"]
+      summary: "List All Policies"
+      security: [BearerAuth: []]
+      responses:
+        "200":
+          description: "A list of policies."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Policy"
+    post:
+      tags: ["Administrative: Policies"]
+      summary: "Create a New Policy"
+      security: [BearerAuth: []]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyInput"
+      responses:
+        "201":
+          description: "Policy created."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Policy"
+
+  /manage/policies/{policyId}:
+    get:
+      tags: ["Administrative: Policies"]
+      summary: "Get Policy by ID"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/PolicyId"
+      responses:
+        "200":
+          description: "Policy details."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Policy"
+    put:
+      tags: ["Administrative: Policies"]
+      summary: "Update a Policy"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/PolicyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyInput"
+      responses:
+        "200":
+          description: "Policy updated."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Policy"
+    delete:
+      tags: ["Administrative: Policies"]
+      summary: "Delete a Policy"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/PolicyId"
+      responses:
+        "204":
+          description: "Policy deleted."
+
+  # -------------------- Administrative: Subjects --------------------
+  /manage/subjects/{subjectId}/roles:
+    get:
+      tags: ["Administrative: Subjects"]
+      summary: "List Roles for a Subject"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/SubjectId"
+      responses:
+        "200":
+          description: "A list of role IDs assigned to the subject."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  roleIds:
+                    type: array
+                    items:
+                      type: string
+    put:
+      tags: ["Administrative: Subjects"]
+      summary: "Set Roles for a Subject"
+      description: "Replaces all roles for a subject with the provided list."
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/SubjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                roleIds:
+                  type: array
+                  items:
+                    type: string
+              required: ["roleIds"]
+      responses:
+        "204":
+          description: "Subject's roles updated."
+
+  /manage/subjects/{subjectId}/overrides:
+    get:
+      tags: ["Administrative: Subjects"]
+      summary: "List Permission Overrides for a Subject"
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/SubjectId"
+      responses:
+        "200":
+          description: "A list of specific permission overrides for the subject."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Policy"
+    post:
+      tags: ["Administrative: Subjects"]
+      summary: "Create a Permission Override for a Subject"
+      description: "Creates a specific allow/deny policy that applies only to this subject, overriding their roles."
+      security: [BearerAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/SubjectId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyInput"
+      responses:
+        "201":
+          description: "Override created."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Policy"
+
+  # -------------------- Administrative: Auditing --------------------
+  /manage/audit-logs:
+    get:
+      tags: ["Administrative: Auditing"]
+      summary: "Query Audit Logs"
+      description: "Allows administrators to query for security-relevant audit events."
+      security: [BearerAuth: []]
+      parameters:
+        - name: subjectId
+          in: query
+          schema:
+            type: string
+        - name: eventType
+          in: query
+          schema:
+            type: string
+        - name: startTime
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endTime
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+      responses:
+        "200":
+          description: "A list of audit log events."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AuditLog"
+
+# ===================================================================
+# Components
+# ===================================================================
+
+components:
+  # -------------------- Security --------------------
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: "JWT"
+      description: "A JWT access token obtained from a login flow."
+
+  # -------------------- Parameters --------------------
+  parameters:
+    RoleId:
+      name: roleId
+      in: path
+      required: true
+      description: "The unique identifier of the role."
+      schema:
+        type: string
+        example: "role_2bS9g7z"
+    PolicyId:
+      name: policyId
+      in: path
+      required: true
+      description: "The unique identifier of the policy."
+      schema:
+        type: string
+        example: "pol_a8F3h1k"
+    SubjectId:
+      name: subjectId
+      in: path
+      required: true
+      description: "The unique, opaque identifier for the subject (user)."
+      schema:
+        type: string
+        example: "usr_c4G5j2L"
+
+  # -------------------- Schemas --------------------
+  schemas:
+    # --- Main Resources ---
+    Role:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "role_2bS9g7z"
+        name:
+          type: string
+          example: "billing-admin"
+        description:
+          type: string
+          example: "Can view and manage billing information."
+        policyIds:
+          type: array
+          items:
+            type: string
+            example: "pol_a8F3h1k"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Policy:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "pol_a8F3h1k"
+        name:
+          type: string
+          example: "AllowBillingRead"
+        description:
+          type: string
+        effect:
+          type: string
+          enum: ["allow", "deny"]
+        actions:
+          type: array
+          items:
+            type: string
+            example: "billing:read"
+        resources:
+          type: array
+          items:
+            type: string
+            example: "urn:tenant-a:billing:*"
+        conditions:
+          type: object
+          additionalProperties: true
+          description: "ABAC conditions."
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AuthFactor:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "factor_d9G4k2P"
+        type:
+          type: string
+          enum: ["password", "totp", "passkey", "oauth_google"]
+        status:
+          type: string
+          enum: ["verified", "pending_verification"]
+        createdAt:
+          type: string
+          format: date-time
+
+    Session:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "sess_e1H5l3Q"
+        ipAddress:
+          type: string
+          format: "ipv4"
+          example: "192.168.1.10"
+        userAgent:
+          type: string
+          example: "Mozilla/5.0..."
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: string
+          format: date-time
+
+    AuditLog:
+      type: object
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        eventType:
+          type: string
+          example: "session.created"
+        subjectId:
+          type: string
+          example: "usr_c4G5j2L"
+        ipAddress:
+          type: string
+          format: "ipv4"
+        details:
+          type: object
+          additionalProperties: true
+
+    # --- Input Schemas ---
+    RoleInput:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+      required: ["name"]
+
+    PolicyInput:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        effect:
+          type: string
+          enum: ["allow", "deny"]
+        actions:
+          type: array
+          items:
+            type: string
+        resources:
+          type: array
+          items:
+            type: string
+        conditions:
+          type: object
+          additionalProperties: true
+      required: ["name", "effect", "actions", "resources"]
+
+    # --- Request/Response Schemas ---
+    CreateSessionRequest:
+      type: object
+      properties:
+        grantType:
+          type: string
+          enum: ["password", "refresh_token", "api_key"]
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+        refreshToken:
+          type: string
+        apiKey:
+          type: string
+      required: ["grantType"]
+
+    AuthResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+          description: "A short-lived JSON Web Token (JWT)."
+        refreshToken:
+          type: "string"
+          description: "A long-lived token used to obtain a new access token."
+        expiresIn:
+          type: "integer"
+          description: "The lifetime in seconds of the access token."
+        mfaRequired:
+          type: "boolean"
+          description: "Indicates if an MFA step is required to complete authentication."
+        mfaToken:
+          type: "string"
+          description: "A temporary token to be used in the MFA verification step."
+
+    CreateChallengeRequest:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: ["passkey_login", "magic_link", "email_verification"]
+        email:
+          type: string
+          format: email
+      required: ["type", "email"]
+
+    CreateChallengeResponse:
+      type: object
+      description: "Contains data needed to continue a challenge-response flow."
+      properties:
+        challenge:
+          type: string
+          description: "The challenge to be signed by a Passkey."
+        challengeId:
+          type: string
+          description: "An identifier for the challenge in progress."
+
+    CreateVerificationRequest:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: ["magic_link", "passkey_login", "mfa"]
+        token:
+          type: string
+          description: "The token from a magic link URL."
+        mfaToken:
+          type: string
+          description: "The temporary token from a primary auth step, required for MFA."
+        code:
+          type: string
+          description: "The TOTP or SMS code for MFA."
+        passkeyAssertion:
+          type: object
+          additionalProperties: true
+          description: "The signed assertion from a Passkey login."
+      required: ["type"]
+
+    CreateFactorResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "The ID of the newly created, pending factor."
+        type:
+          type: string
+          enum: ["totp", "passkey"]
+        totpProvisioningUri:
+          type: string
+          format: uri
+          description: "A URI to be rendered as a QR code for TOTP setup."
+        passkeyCreationOptions:
+          type: object
+          additionalProperties: true
+          description: "The options object for a `navigator.credentials.create()` call."
+
+    VerifyFactorRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          description: "The verification code (e.g., from a TOTP app)."
+        passkeyRegistration:
+          type: object
+          additionalProperties: true
+          description: "The response object from a `navigator.credentials.create()` call."
+
+    CheckPermissionRequest:
+      type: "object"
+      properties:
+        action:
+          type: "string"
+          example: "invoices:read"
+        resource:
+          type: "string"
+          example: "urn:acme-corp:invoices:inv_12345"
+        context:
+          type: "object"
+          additionalProperties: true
+          description: "Optional context for ABAC (e.g., { 'ipAddress': '1.2.3.4' })."
+      required: ["action", "resource"]
+
+    CheckPermissionResponse:
+      type: "object"
+      properties:
+        allowed:
+          type: "boolean"
+        reason:
+          type: "string"
+          description: "The policy or reason that led to the decision."
+
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+          example: "invalid_credentials"
+        message:
+          type: string
+          example: "The email or password provided was incorrect."

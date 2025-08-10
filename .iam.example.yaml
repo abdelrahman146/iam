@@ -1,0 +1,11 @@
+server:
+  environment: 'dev'
+  http:
+    port: 3012
+    host: localhost
+    requestTimeout: 10s
+    idleTimeout: 1m
+    readTimeout: 10s
+    writeTimeout: 30s
+  request:
+    timeout: 10s
